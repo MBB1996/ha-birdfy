@@ -63,6 +63,16 @@ async def ws_live_session(
     if entity is None:
         connection.send_error(msg["id"], "not_found", "Not a Birdfy live view camera")
         return
+    if (
+        entity.state_data.device.product_code == "O01"
+        and not connection.user.is_admin
+    ):
+        connection.send_error(
+            msg["id"],
+            "unauthorized",
+            "Addx live view requires administrator access",
+        )
+        return
     try:
         result = await entity.async_live_session()
     except (BirdfyError, HomeAssistantError) as err:
