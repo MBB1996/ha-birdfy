@@ -137,12 +137,27 @@ class BirdfyLiveCamera(BirdfyEntity, Camera):
     def extra_state_attributes(self) -> dict[str, str] | None:
         return {"live_mode": self.live_mode} if self.live_mode else None
 
-    async def async_live_session(self) -> dict[str, str]:
+    async def async_live_session(self) -> dict:
         """Live session data for the Birdfy live card.
 
         Relay cameras are played by Home Assistant's own stream; for Agora
         cameras the card gets the Agora join data.
         """
+        
+        device = self.state_data.device
+
+        if device.product_code == "O01":
+            ticket = await self.coordinator.api.async_get_addx_ticket(
+                device
+            )
+
+            self._set_live_mode("addx")
+
+            return {
+                "mode": "addx",
+                "ticket": ticket,
+            }
+        
         if self.live_mode == "relay":
             return {"mode": "relay"}
         agora = await self.coordinator.api.async_live_agora(self._serial, self._sensor)
