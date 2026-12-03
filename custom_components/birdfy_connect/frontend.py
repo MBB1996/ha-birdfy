@@ -24,6 +24,12 @@ from .const import DOMAIN
 
 CARD_URL = f"/{DOMAIN}/birdfy-live-card.js"
 CARD_FILE = Path(__file__).parent / "frontend" / "birdfy-live-card.js"
+ADDX_CARD_URL = f"/{DOMAIN}/birdfy-addx-live-card.js"
+ADDX_CARD_FILE = (
+    Path(__file__).parent
+    / "frontend"
+    / "birdfy-addx-live-card.js"
+)
 _SETUP_KEY = f"{DOMAIN}_frontend"
 
 
@@ -33,10 +39,22 @@ async def async_setup_frontend(hass: HomeAssistant, version: str) -> None:
         return
     hass.data[_SETUP_KEY] = True
     await hass.http.async_register_static_paths(
-        [StaticPathConfig(CARD_URL, str(CARD_FILE), cache_headers=False)]
+        [
+            StaticPathConfig(
+                CARD_URL,
+                str(CARD_FILE),
+                cache_headers=False,
+            ),
+            StaticPathConfig(
+                ADDX_CARD_URL,
+                str(ADDX_CARD_FILE),
+                cache_headers=False,
+            ),
+        ]
     )
     if DATA_EXTRA_MODULE_URL in hass.data:  # the frontend is loaded (not in some test setups)
         add_extra_js_url(hass, f"{CARD_URL}?v={version}")
+        add_extra_js_url(hass, f"{ADDX_CARD_URL}?v={version}")
     websocket_api.async_register_command(hass, ws_live_session)
 
 
