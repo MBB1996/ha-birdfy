@@ -25,6 +25,8 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import aiohttp
 
+from uuid import uuid4
+
 _LOGGER = logging.getLogger(__name__)
 
 UCID = "b3cf543b57"
@@ -48,7 +50,7 @@ AGORA_PROVIDERS = frozenset({"AGORA_WEBRTC", "AGORA_RTSA", "AGORA_RTC"})
 # Product codes (device list "productCode") by number of lenses. Unknown codes
 # get the second-lens live view too, but disabled by default.
 DUAL_LENS_PRODUCTS = frozenset({"N11"})  # Birdfy Feeder 2 Pro
-SINGLE_LENS_PRODUCTS = frozenset({"O32"})  # Birdfy Feeder (original)
+SINGLE_LENS_PRODUCTS = frozenset({"O32", "O01"})  # Birdfy Feeder (original)
 
 # Birdfy serves the same API under two domains. The integration uses nvts.co
 # (like the Birdfy apps); if a host there stops resolving, it switches to the
@@ -672,11 +674,212 @@ class BirdfyApi:
         self._sts[group_id] = (keys, time.time() + lifetime)
         return keys
 
+
+    async def _async_addx_request(
+        self,
+        device: BirdfyDevice,
+        path: str,
+        extra_payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Access the VicoHome API using the existing Birdfy session."""
+
+        serial = device.raw.get("addxSn")
+
+        if not isinstance(serial, str) or not serial:
+            raise BirdfyError("Missing Addx device identifier")
+
+        region = device.raw.get("region") or self._region
+
+        # Exchange the existing Netvue session for an Addx token.
+        auth = await self._get(
+            f"{PLAY_API}/addx/token/v2",
+            params={"region": region},
+        )
+
+        auth = _unwrap(auth)
+
+        if not isinstance(auth, dict):
+            raise BirdfyError("Invalid Addx authentication response")
+
+        token = auth.get("token")
+        endpoint = auth.get("endpoint")
+
+        if not isinstance(token, str) or not token:
+            raise BirdfyError("No Addx token received")
+
+        # Restrict credentials to the verified European API endpoint.
+        if endpoint != "https://api-eu.vicohome.io":
+            raise BirdfyError("Unexpected Addx API endpoint")
+
+        if not token.startswith("Bearer "):
+            token = f"Bearer {token}"
+
+        _LOGGER.debug("Birdfy Addx token exchange successful")
+
+        payload = {
+            "requestId": str(uuid4()),
+            "language": auth.get("language") or "en",
+            "countryNo": str(
+                auth.get("countryNo") or "US"
+            ).upper(),
+            "serialNumber": serial,
+            "app": {
+                "bundle": "com.netviewtech.mynetvue",
+                "channelId": 1000,
+                "appBuild": "online-build",
+                "appName": "Netvue",
+                "appType": "iOS",
+                "countryId": "",
+                "tenantId": "netvue",
+                "version": 99999,
+            },
+        }
+
+        if extra_payload:
+            payload.update(extra_payload)
+
+        headers = {
+            "Authorization": token,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "X-Nvs-A4x-Region": str(region),
+        }
+
+        try:
+            async with self._session.post(
+                f"{endpoint}{path}",
+                json=payload,
+                headers=headers,
+                timeout=REQUEST_TIMEOUT,
+                allow_redirects=False,
+            ) as resp:
+
+                status = resp.status
+
+                data = (
+                    await resp.json(content_type=None)
+                    if status == 200
+                    else None
+                )
+
+        except (
+            aiohttp.ClientError,
+            TimeoutError,
+            ValueError,
+        ) as err:
+            raise BirdfyError(
+                f"Addx request failed: {type(err).__name__}"
+            ) from err
+
+        _LOGGER.debug(
+            "Birdfy Addx request: path=%s HTTP=%s",
+            path,
+            status,
+        )
+
+        if status != 200:
+            raise BirdfyError(
+                f"HTTP {status} from Addx API"
+            )
+
+        if not isinstance(data, dict):
+            raise BirdfyError("Invalid Addx API response")
+
+        if data.get("result") != 0:
+            raise BirdfyError("Addx API rejected the request")
+
+        result = data.get("data")
+
+        if not isinstance(result, dict):
+            raise BirdfyError("Missing Addx response data")
+
+        return result
+
+    async def async_get_addx_ticket(
+        self,
+        device: BirdfyDevice,
+    ) -> dict[str, Any]:
+        """Request a VicoHome WebRTC streaming ticket."""
+
+        ticket = await self._async_addx_request(
+            device,
+            "/device/getWebrtcTicket",
+            {
+                "verifyDormancyStatus": True,
+            },
+        )
+
+        _LOGGER.debug(
+            "Birdfy Addx WebRTC ticket: "
+            "signal_server=%s ice_servers=%s "
+            "kiss_target=%s has_sign=%s "
+            "has_access_token=%s",
+            bool(ticket.get("signalServer")),
+            len(ticket.get("iceServer") or []),
+            ticket.get("kissTarget"),
+            bool(ticket.get("sign")),
+            bool(ticket.get("accessToken")),
+        )
+
+        return ticket
+
+    async def _async_get_addx_status(
+        self,
+        device: BirdfyDevice,
+    ) -> BirdfyStatus:
+        """Read the Bamboo Mini status via VicoHome."""
+
+        data = await self._async_addx_request(
+            device,
+            "/device/selectsingledevice",
+        )
+
+        battery = data.get("batteryLevel")
+        rssi = data.get("signalStrength")
+        online = data.get("online")
+
+        status = BirdfyStatus(
+            battery=(
+                battery
+                if type(battery) is int
+                and 0 <= battery <= 100
+                else None
+            ),
+            wifi_signal=(
+                rssi
+                if type(rssi) is int
+                and -127 <= rssi < 0
+                else None
+            ),
+            connected=(
+                bool(online)
+                if type(online) is int
+                and online in (0, 1)
+                else None
+            ),
+        )
+
+        _LOGGER.debug(
+            "Birdfy Addx status: battery=%s "
+            "wifi=%s connected=%s charging_code=%s",
+            status.battery,
+            status.wifi_signal,
+            status.connected,
+            data.get("isCharging"),
+        )
+
+        return status
+
+
     async def async_get_status(self, device: BirdfyDevice) -> BirdfyStatus:
         """Read the camera status (battery, Wi-Fi) from its AWS IoT shadow.
 
         The shadow lives in the cloud, so this does not wake the camera.
         """
+        
+        if device.product_code == "O01":
+            return await self._async_get_addx_status(device)
+        
         if not device.has_status:
             raise BirdfyError("This camera does not report its status")
         keys = await self._async_iot_credentials(str(device.group_id))
