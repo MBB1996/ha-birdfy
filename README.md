@@ -118,9 +118,192 @@ works for relay cameras too, so you can use it for any Birdfy camera.
 |---|---|---|---|
 | Birdfy Feeder 2 Pro (dual lens) | `N11` | ✅ | ✅ both lenses, built-in player and card |
 | Birdfy Feeder (original) | `O32` | ✅ | 🧪 Birdfy live card (Agora, experimental) |
+| Birdfy Feeder Bamboo Mini | `O01` | Visits, photos, videos, battery and Wi-Fi | Experimental Addx live card |
 | Other models | | ✅ most likely | Try the card; please report in [issue #3](https://github.com/adkulik/ha-birdfy/issues/3) |
 
 You'll find your product code in the integration's diagnostics (`productCode`).
+
+### Birdfy Feeder Bamboo Mini (VicoHome / Addx)
+
+The Birdfy Feeder Bamboo Mini (product code `O01`, model `NI-8411`) uses a different cloud backend for device status and live streaming.
+
+The integration automatically exchanges the existing Netvue session for a VicoHome token. No additional account configuration or manually supplied access token is required.
+
+#### Supported features
+
+- Bird detection, visits and visit photos
+- Battery percentage
+- Wi-Fi signal strength (dBm)
+- Cloud connection status
+- WebRTC live streaming through the VicoHome backend
+- Optional automatic stream reconnection
+- Live status indicator
+- Optional playback card for recorded bird visits
+
+#### Live view
+
+Add the following custom card to your Home Assistant dashboard:
+
+```yaml
+type: custom:birdfy-addx-live-card
+entity: camera.feeder_live_view
+audio: false
+resolution: "auto"
+viewer_type: "netvue_web_sdk"
+repeat_ice: false
+max_bundle: false
+auto_reconnect: true
+keep_running_when_hidden: false
+show_preview: false
+```
+
+Replace `camera.feeder_live_view` with your actual camera entity ID.
+
+##### Configuration options
+
+| Option | Example value | Description |
+| --- | --- | --- |
+| `entity` | `camera.feeder_live_view` | Camera entity ID |
+| `audio` | `false` | Enable or disable camera audio playback |
+| `resolution` | `"auto"` | Requested streaming resolution |
+| `viewer_type` | `"netvue_web_sdk"` | VicoHome viewer identifier |
+| `repeat_ice` | `false` | Experimental periodic ICE candidate transmission |
+| `max_bundle` | `false` | Use a shared WebRTC transport for media and data |
+| `auto_reconnect` | `true` | Automatically reconnect after a stream interruption |
+| `keep_running_when_hidden` | `false` | Keep the stream running when the browser tab is hidden |
+| `show_preview` | `false` | Display the latest visit photo when the stream is stopped |
+
+##### Live status indicator
+
+The live card distinguishes between the following states:
+
+- **LIVE** – Live video is being played.
+- **NOT LIVE** – The live stream is stopped.
+- **CONNECTING** – The connection is being established.
+- **INTERRUPTED** – The connection has been interrupted.
+
+When stopped, the card displays a neutral placeholder with the recommended configuration.
+
+Set `show_preview: true` to display the latest visit photo instead. The photo is explicitly labelled as a recorded image rather than a live stream.
+
+> [!NOTE]
+> When `auto_reconnect` is enabled, the card automatically attempts to establish a new connection if the stream is interrupted. Pressing the Stop button terminates the stream and cancels automatic reconnection.
+
+> [!WARNING]
+> Continuous streaming, automatic reconnection and background playback may significantly increase battery consumption. Server-side streaming limits and browser background restrictions may still apply.
+
+#### Latest recorded visit
+
+The optional visit card displays the latest bird visit photo and provides access to the corresponding recorded video.
+
+Add the following card to your dashboard:
+
+```yaml
+type: custom:birdfy-addx-visit-card
+entity: sensor.feeder_last_visitor
+photo_entity: image.feeder_last_visit_photo
+```
+
+Replace both example entity IDs with the corresponding entities from your Home Assistant installation.
+
+The card provides:
+
+- Latest bird visit photo
+- Detected bird species
+- Visit timestamp
+- Recorded video playback
+- Native video playback controls
+- Automatic updates when a new bird visit is detected
+- Fresh media URL resolution when playback is requested
+
+#### Combined dashboard example
+
+Both cards can be combined into a single vertical stack:
+
+```yaml
+type: vertical-stack
+cards:
+  - type: heading
+    heading: Birdfy Live View
+    heading_style: title
+    icon: mdi:video
+
+  - type: custom:birdfy-addx-live-card
+    entity: camera.feeder_live_view
+    audio: false
+    resolution: "auto"
+    viewer_type: "netvue_web_sdk"
+    repeat_ice: false
+    max_bundle: false
+    auto_reconnect: true
+    keep_running_when_hidden: false
+    show_preview: false
+
+  - type: heading
+    heading: Latest Bird Visit
+    heading_style: title
+    icon: mdi:bird
+
+  - type: custom:birdfy-addx-visit-card
+    entity: sensor.feeder_last_visitor
+    photo_entity: image.feeder_last_visit_photo
+```
+
+#### Tested environment
+
+| Component | Version / Model |
+| --- | --- |
+| Device | Birdfy Feeder Bamboo Mini |
+| Product code | `O01` |
+| Display model | `NI-8411` |
+| Hardware model | `CG625-BD2-8411` |
+| Device firmware | `1.10.5` |
+| Home Assistant Core | `2026.11.3` |
+| Home Assistant OS | `18.4` |
+| Integration baseline | `v0.9.0` |
+| Cloud region | `eu-central-1` |
+| Browser | Microsoft Edge / Chromium |
+
+#### Current limitations
+
+- The implementation is experimental and has been tested on the Birdfy Feeder Bamboo Mini in the European cloud region.
+- Live streaming is currently restricted to Home Assistant administrators.
+- Charging and low battery status are not yet mapped.
+- Battery temperature is not provided by the observed VicoHome device status endpoint.
+- Native Home Assistant camera playback is not yet supported for this backend. Use the dedicated Addx live card instead.
+- Long-duration streaming and automatic reconnection require further validation.
+- The latest recorded visit card requires further validation.
+- Further testing on other browsers, cloud regions, shared accounts and Addx-based camera models is required.
+
+#### Technical implementation
+
+The Bamboo Mini uses the VicoHome/Addx backend instead of the standard AWS IoT device status and Netvue relay streaming implementation.
+
+The integration uses the following API endpoints:
+
+| Endpoint | Purpose |
+| --- | --- |
+| `/addx/token/v2` | Netvue-to-VicoHome authentication token exchange |
+| `/device/selectsingledevice` | Device information and status retrieval |
+| `/device/getWebrtcTicket` | WebRTC streaming ticket retrieval |
+
+Live streaming uses WebSocket signalling, dynamically retrieved TURN credentials, SDP negotiation, trickle ICE and a WebRTC data channel.
+
+The implementation also applies H.264 SDP compatibility filtering to match the codec profiles and packetisation modes observed in the official Birdfy web application.
+
+Existing Netvue relay and Agora streaming implementations are preserved.
+
+#### Credits
+
+The Addx streaming implementation was developed using anonymised protocol observations from the official Birdfy web application, practical testing on the Birdfy Feeder Bamboo Mini and community research.
+
+Related projects:
+
+- [VicoCam](https://github.com/eddieb999-sudo/vicocam)
+
+Related issue:
+
+- [#9 – Birdfy Feeder Bamboo Mini support](https://github.com/adkulik/ha-birdfy/issues/9)
 
 ## Security and privacy
 
